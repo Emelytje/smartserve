@@ -1,0 +1,24 @@
+{
+  "name": "SmartServe AI — Restaurantplatform",
+  "short_name": "SmartServe AI",
+  "description": "Het complete AI-gedreven restaurantplatform voor bestellingen, reservaties en beheer.",
+  "start_url": "/select-restaurant",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#0B2545",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

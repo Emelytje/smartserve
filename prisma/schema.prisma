@@ -1,0 +1,826 @@
+// ============================================================================
+// SmartServe AI — Prisma Schema
+// Multi-tenant restaurant SaaS platform
+// Hierarchie: Organization -> Restaurant (tenant) -> alles daarbinnen
+// ============================================================================
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["fullTextSearchPostgres"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ORGANISATIE & MULTI-TENANCY
+// ============================================================================
+
+/// Bovenste niveau: één klant van SmartServe AI (kan meerdere restaurants bezitten)
+model Organization {
+  id            String   @id @default(cuid())
+  name          String
+  billingEmail  String
+  subscriptionPlan  SubscriptionPlan @default(TRIAL)
+  subscriptionStatus SubscriptionStatus @default(ACTIVE)
+  trialEndsAt   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  restaurants   Restaurant[]
+  users         OrganizationUser[]
+
+  @@map("organizations")
+}
+
+enum SubscriptionPlan {
+  TRIAL
+  STARTER
+  PROFESSIONAL
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  SUSPENDED
+}
+
+/// Koppeltabel: gebruiker <-> organisatie (voor eigenaars die org-breed toegang hebben)
+model OrganizationUser {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String
+  role           OrgRole  @default(OWNER)
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@map("organization_users")
+}
+
+enum OrgRole {
+  OWNER
+  ADMIN
+}
+
+/// Eén restaurant/vestiging = een geïsoleerde tenant. Alle operationele data hangt hieraan.
+model Restaurant {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  slug           String   @unique
+  logoUrl        String?
+  primaryColor   String   @default("#0B2545")
+  address        String?
+  city           String?
+  postalCode     String?
+  country        String   @default("BE")
+  phone          String?
+  email          String?
+  vatNumber      String?
+  currency       String   @default("EUR")
+  timezone       String   @default("Europe/Brussels")
+  defaultVatRate Decimal  @default(21) @db.Decimal(5, 2)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization      Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  staff              StaffMember[]
+  tables             RestaurantTable[]
+  areas              RestaurantArea[]
+  reservations       Reservation[]
+  menuCategories     MenuCategory[]
+  menuItems          MenuItem[]
+  orders             Order[]
+  ingredients        Ingredient[]
+  suppliers          Supplier[]
+  customers          Customer[]
+  shifts             Shift[]
+  timeClockEntries   TimeClockEntry[]
+  openingHours       OpeningHours[]
+  timeSlotProfiles   TimeSlotProfile[]
+  discounts          Discount[]
+  giftCards          GiftCard[]
+  reports            ReportSnapshot[]
+  settings           RestaurantSettings?
+  auditLogs          AuditLog[]
+  aiInsights         AiInsight[]
+
+  @@index([organizationId])
+  @@map("restaurants")
+}
+
+model RestaurantSettings {
+  id                String  @id @default(cuid())
+  restaurantId      String  @unique
+  printerConfig     Json?
+  mailConfig        Json?
+  smsConfig         Json?
+  notificationPrefs Json?
+  apiKeys           Json?
+  integrations      Json?
+  backupEnabled     Boolean @default(true)
+  gdprContactEmail  String?
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@map("restaurant_settings")
+}
+
+model OpeningHours {
+  id           String   @id @default(cuid())
+  restaurantId String
+  dayOfWeek    Int      // 0 = zondag .. 6 = zaterdag
+  openTime     String   // "12:00"
+  closeTime    String   // "22:00"
+  isClosed     Boolean  @default(false)
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([restaurantId, dayOfWeek])
+  @@map("opening_hours")
+}
+
+// ============================================================================
+// AUTH & GEBRUIKERS
+// ============================================================================
+
+model User {
+  id              String    @id @default(cuid())
+  email           String    @unique
+  name            String
+  passwordHash    String?
+  emailVerified   DateTime?
+  image           String?
+  twoFactorEnabled Boolean  @default(false)
+  twoFactorSecret String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  organizations OrganizationUser[]
+  staffProfiles StaffMember[]
+  accounts      Account[]
+  sessions      Session[]
+
+  @@map("users")
+}
+
+// NextAuth vereiste modellen
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  email     String
+  token     String   @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@map("password_reset_tokens")
+}
+
+/// Koppeling gebruiker <-> restaurant met specifieke rol per vestiging
+model StaffMember {
+  id           String     @id @default(cuid())
+  restaurantId String
+  userId       String
+  role         StaffRole
+  pinCode      String?    // voor snelle klok-in/klok-uit op tablet
+  hourlyRate   Decimal?   @db.Decimal(10, 2)
+  isActive     Boolean    @default(true)
+  hiredAt      DateTime   @default(now())
+
+  restaurant Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shifts     Shift[]
+  timeClocks TimeClockEntry[]
+  leaves     Leave[]
+  orders     Order[]          @relation("OrderCreatedBy")
+
+  @@unique([restaurantId, userId])
+  @@map("staff_members")
+}
+
+enum StaffRole {
+  OWNER
+  MANAGER
+  STAFF
+  KITCHEN
+  BAR
+  ACCOUNTING
+}
+
+// ============================================================================
+// TAFELS & PLATTEGROND
+// ============================================================================
+
+model RestaurantArea {
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String   // bv. "Binnen", "Terras", "Buiten"
+  sortOrder    Int      @default(0)
+
+  restaurant Restaurant        @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  tables     RestaurantTable[]
+
+  @@map("restaurant_areas")
+}
+
+model RestaurantTable {
+  id           String      @id @default(cuid())
+  restaurantId String
+  areaId       String?
+  label        String      // "T1", "Terras 3"
+  seats        Int
+  posX         Float       @default(0)
+  posY         Float       @default(0)
+  shape        TableShape  @default(SQUARE)
+  status       TableStatus @default(FREE)
+  colorOverride String?
+  mergedWithId String?
+
+  restaurant   Restaurant        @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  area         RestaurantArea?   @relation(fields: [areaId], references: [id])
+  reservations Reservation[]
+  orders       Order[]
+
+  @@unique([restaurantId, label])
+  @@map("restaurant_tables")
+}
+
+enum TableShape {
+  SQUARE
+  ROUND
+  RECTANGLE
+}
+
+enum TableStatus {
+  FREE
+  OCCUPIED
+  RESERVED
+  BLOCKED
+}
+
+// ============================================================================
+// RESERVATIES & TIJDSBEHEER
+// ============================================================================
+
+model TimeSlotProfile {
+  id              String   @id @default(cuid())
+  restaurantId    String
+  name            String   // "Lunch", "Diner"
+  startTime       String
+  endTime         String
+  courseCount     Int      @default(3)
+  durationMinutes Int      @default(90)
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@map("time_slot_profiles")
+}
+
+model Reservation {
+  id             String            @id @default(cuid())
+  restaurantId   String
+  tableId        String?
+  customerId     String?
+  guestName      String
+  guestEmail     String?
+  guestPhone     String?
+  partySize      Int
+  areaPreference String?           // "Binnen" | "Terras" | "Buiten"
+  startTime      DateTime
+  endTime        DateTime
+  status         ReservationStatus @default(PENDING)
+  source         ReservationSource @default(ONLINE)
+  specialRequests String?
+  confirmedAt    DateTime?
+  canceledAt     DateTime?
+  noShowAt       DateTime?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  restaurant Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  table      RestaurantTable? @relation(fields: [tableId], references: [id])
+  customer   Customer?        @relation(fields: [customerId], references: [id])
+
+  @@index([restaurantId, startTime])
+  @@map("reservations")
+}
+
+enum ReservationStatus {
+  PENDING
+  CONFIRMED
+  SEATED
+  COMPLETED
+  CANCELED
+  NO_SHOW
+  WAITLIST
+}
+
+enum ReservationSource {
+  ONLINE
+  PHONE
+  WALK_IN
+}
+
+// ============================================================================
+// MENU BEHEER
+// ============================================================================
+
+model MenuCategory {
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String
+  sortOrder    Int      @default(0)
+  isActive     Boolean  @default(true)
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  items      MenuItem[]
+
+  @@map("menu_categories")
+}
+
+model MenuItem {
+  id               String   @id @default(cuid())
+  restaurantId     String
+  categoryId       String
+  name             String
+  description      String?
+  price            Decimal  @db.Decimal(10, 2)
+  vatRate          Decimal  @default(21) @db.Decimal(5, 2)
+  imageUrl         String?
+  type             MenuItemType @default(FOOD)
+  allergens        String[] @default([])
+  isAvailable      Boolean  @default(true)
+  isSeasonalItem   Boolean  @default(false)
+  isDailyMenuItem  Boolean  @default(false)
+  sortOrder        Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  restaurant  Restaurant          @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  category    MenuCategory        @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  recipeLinks MenuItemIngredient[]
+  orderItems  OrderItem[]
+
+  @@index([restaurantId])
+  @@map("menu_items")
+}
+
+enum MenuItemType {
+  FOOD
+  DRINK
+  DESSERT
+}
+
+/// Koppelt menu-item aan ingrediënten voor automatische voorraadaftrek
+model MenuItemIngredient {
+  id           String  @id @default(cuid())
+  menuItemId   String
+  ingredientId String
+  quantity     Decimal @db.Decimal(10, 3)
+
+  menuItem   MenuItem   @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+
+  @@unique([menuItemId, ingredientId])
+  @@map("menu_item_ingredients")
+}
+
+// ============================================================================
+// BESTELLINGEN
+// ============================================================================
+
+model Order {
+  id             String        @id @default(cuid())
+  restaurantId   String
+  tableId        String?
+  customerId     String?
+  createdById    String?
+  orderNumber    Int
+  type           OrderType     @default(DINE_IN)
+  status         OrderStatus   @default(OPEN)
+  subtotal       Decimal       @default(0) @db.Decimal(10, 2)
+  vatTotal       Decimal       @default(0) @db.Decimal(10, 2)
+  discountTotal  Decimal       @default(0) @db.Decimal(10, 2)
+  tipTotal       Decimal       @default(0) @db.Decimal(10, 2)
+  total          Decimal       @default(0) @db.Decimal(10, 2)
+  notes          String?
+  openedAt       DateTime      @default(now())
+  closedAt       DateTime?
+
+  restaurant  Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  table       RestaurantTable? @relation(fields: [tableId], references: [id])
+  customer    Customer?        @relation(fields: [customerId], references: [id])
+  createdBy   StaffMember?     @relation("OrderCreatedBy", fields: [createdById], references: [id])
+  items       OrderItem[]
+  payments    Payment[]
+  discountsApplied OrderDiscount[]
+
+  @@unique([restaurantId, orderNumber])
+  @@index([restaurantId, status])
+  @@map("orders")
+}
+
+enum OrderType {
+  DINE_IN
+  TAKEAWAY
+  DELIVERY
+  QR_ORDER
+}
+
+enum OrderStatus {
+  OPEN
+  SENT_TO_KITCHEN
+  IN_PROGRESS
+  READY
+  SERVED
+  CLOSED
+  CANCELED
+}
+
+model OrderItem {
+  id           String          @id @default(cuid())
+  orderId      String
+  menuItemId   String
+  quantity     Int             @default(1)
+  unitPrice    Decimal         @db.Decimal(10, 2)
+  vatRate      Decimal         @db.Decimal(5, 2)
+  notes        String?
+  extras       Json?           // [{name, price}]
+  destination  KitchenStation  @default(KITCHEN)
+  status       OrderItemStatus @default(NEW)
+  sentAt       DateTime?
+  readyAt      DateTime?
+  servedAt     DateTime?
+
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem MenuItem @relation(fields: [menuItemId], references: [id])
+
+  @@map("order_items")
+}
+
+enum KitchenStation {
+  KITCHEN
+  BAR
+}
+
+enum OrderItemStatus {
+  NEW
+  IN_PREPARATION
+  READY
+  SERVED
+  CANCELED
+}
+
+// ============================================================================
+// AFREKENEN / BETALINGEN (provider-agnostisch — mock nu, echte provider later)
+// ============================================================================
+
+model Payment {
+  id            String        @id @default(cuid())
+  orderId       String
+  method        PaymentMethod
+  amount        Decimal       @db.Decimal(10, 2)
+  tipAmount     Decimal       @default(0) @db.Decimal(10, 2)
+  status        PaymentStatus @default(PENDING)
+  splitType     SplitType?    @default(NONE)
+  providerRef   String?       // externe transactie-ID (Mollie/Stripe) — null bij mock
+  paidAt        DateTime?
+  createdAt     DateTime      @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@map("payments")
+}
+
+enum PaymentMethod {
+  CASH
+  BANCONTACT
+  VISA
+  MASTERCARD
+  PAYCONIQ
+  GIFT_CARD
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum SplitType {
+  NONE
+  BY_PERSON
+  BY_ITEM
+}
+
+model Discount {
+  id           String       @id @default(cuid())
+  restaurantId String
+  code         String?      @unique
+  name         String
+  type         DiscountType
+  value        Decimal      @db.Decimal(10, 2)
+  isActive     Boolean      @default(true)
+  validFrom    DateTime?
+  validUntil   DateTime?
+
+  restaurant Restaurant      @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  orders     OrderDiscount[]
+
+  @@map("discounts")
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED_AMOUNT
+}
+
+model OrderDiscount {
+  id         String @id @default(cuid())
+  orderId    String
+  discountId String
+
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  discount Discount @relation(fields: [discountId], references: [id])
+
+  @@unique([orderId, discountId])
+  @@map("order_discounts")
+}
+
+model GiftCard {
+  id           String   @id @default(cuid())
+  restaurantId String
+  code         String   @unique
+  initialValue Decimal  @db.Decimal(10, 2)
+  balance      Decimal  @db.Decimal(10, 2)
+  isActive     Boolean  @default(true)
+  expiresAt    DateTime?
+  createdAt    DateTime @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@map("gift_cards")
+}
+
+// ============================================================================
+// VOORRAAD
+// ============================================================================
+
+model Supplier {
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String
+  email        String?
+  phone        String?
+  contactName  String?
+
+  restaurant  Restaurant   @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  ingredients Ingredient[]
+  orders      SupplierOrder[]
+
+  @@map("suppliers")
+}
+
+model Ingredient {
+  id             String   @id @default(cuid())
+  restaurantId   String
+  supplierId     String?
+  name           String
+  unit           String   // "kg", "l", "stuk"
+  currentStock   Decimal  @default(0) @db.Decimal(10, 3)
+  minimumStock   Decimal  @default(0) @db.Decimal(10, 3)
+  expiresAt      DateTime?
+  costPerUnit    Decimal? @db.Decimal(10, 4)
+
+  restaurant  Restaurant           @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  supplier    Supplier?            @relation(fields: [supplierId], references: [id])
+  menuLinks   MenuItemIngredient[]
+  orderLines  SupplierOrderLine[]
+
+  @@index([restaurantId])
+  @@map("ingredients")
+}
+
+model SupplierOrder {
+  id           String            @id @default(cuid())
+  supplierId   String
+  status       SupplierOrderStatus @default(DRAFT)
+  orderedAt    DateTime?
+  receivedAt   DateTime?
+  createdAt    DateTime          @default(now())
+
+  supplier Supplier            @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  lines    SupplierOrderLine[]
+
+  @@map("supplier_orders")
+}
+
+enum SupplierOrderStatus {
+  DRAFT
+  ORDERED
+  RECEIVED
+  CANCELED
+}
+
+model SupplierOrderLine {
+  id              String   @id @default(cuid())
+  supplierOrderId String
+  ingredientId    String
+  quantity        Decimal  @db.Decimal(10, 3)
+  unitCost        Decimal  @db.Decimal(10, 4)
+
+  supplierOrder SupplierOrder @relation(fields: [supplierOrderId], references: [id], onDelete: Cascade)
+  ingredient    Ingredient    @relation(fields: [ingredientId], references: [id])
+
+  @@map("supplier_order_lines")
+}
+
+// ============================================================================
+// PERSONEEL / PLANNING
+// ============================================================================
+
+model Shift {
+  id            String   @id @default(cuid())
+  restaurantId  String
+  staffMemberId String
+  startTime     DateTime
+  endTime       DateTime
+  role          StaffRole
+  notes         String?
+
+  restaurant  Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  staffMember StaffMember @relation(fields: [staffMemberId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId, startTime])
+  @@map("shifts")
+}
+
+model TimeClockEntry {
+  id            String    @id @default(cuid())
+  restaurantId  String
+  staffMemberId String
+  clockIn       DateTime
+  clockOut      DateTime?
+
+  restaurant  Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  staffMember StaffMember @relation(fields: [staffMemberId], references: [id], onDelete: Cascade)
+
+  @@map("time_clock_entries")
+}
+
+model Leave {
+  id            String      @id @default(cuid())
+  staffMemberId String
+  type          LeaveType
+  startDate     DateTime
+  endDate       DateTime
+  status        LeaveStatus @default(PENDING)
+  reason        String?
+
+  staffMember StaffMember @relation(fields: [staffMemberId], references: [id], onDelete: Cascade)
+
+  @@map("leaves")
+}
+
+enum LeaveType {
+  VACATION
+  SICK
+  OTHER
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// ============================================================================
+// KLANTEN / LOYALITEIT
+// ============================================================================
+
+model Customer {
+  id            String   @id @default(cuid())
+  restaurantId  String
+  name          String
+  email         String?
+  phone         String?
+  loyaltyPoints Int      @default(0)
+  notes         String?
+  createdAt     DateTime @default(now())
+
+  restaurant   Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  reservations Reservation[]
+  orders       Order[]
+
+  @@unique([restaurantId, email])
+  @@map("customers")
+}
+
+// ============================================================================
+// RAPPORTAGE & AI
+// ============================================================================
+
+/// Vooraf berekende dagelijkse snapshot voor snelle rapportage (dag/week/maand/jaar)
+model ReportSnapshot {
+  id            String   @id @default(cuid())
+  restaurantId  String
+  date          DateTime @db.Date
+  revenue       Decimal  @default(0) @db.Decimal(10, 2)
+  vatCollected  Decimal  @default(0) @db.Decimal(10, 2)
+  orderCount    Int      @default(0)
+  guestCount    Int      @default(0)
+  topItemsJson  Json?
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([restaurantId, date])
+  @@map("report_snapshots")
+}
+
+model AiInsight {
+  id           String       @id @default(cuid())
+  restaurantId String
+  type         AiInsightType
+  content      String
+  metadata     Json?
+  createdAt    DateTime     @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@map("ai_insights")
+}
+
+enum AiInsightType {
+  BUSY_FORECAST
+  STAFFING_SUGGESTION
+  INVENTORY_FORECAST
+  WASTE_REDUCTION
+  PROMO_SUGGESTION
+  MENU_RECOMMENDATION
+  GENERAL
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  restaurantId String
+  actorUserId  String?
+  action       String
+  entityType   String
+  entityId     String?
+  metadata     Json?
+  createdAt    DateTime @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId, createdAt])
+  @@map("audit_logs")
+}
