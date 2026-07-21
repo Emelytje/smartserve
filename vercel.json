@@ -3,8 +3,5 @@
   "framework": "nextjs",
   "buildCommand": "prisma generate && prisma migrate deploy && next build",
   "installCommand": "npm install",
-  "regions": ["fra1"],
-  "env": {
-    "NEXTAUTH_URL": "@nextauth_url"
-  }
+  "regions": ["fra1"]
 }
